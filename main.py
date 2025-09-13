@@ -1,3 +1,5 @@
+import optax
+
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
@@ -76,18 +78,23 @@ if __name__ == "__main__":
 
     xs, ys = get_dataset()
 
+    lr = 1e-3
+
+    optimizer = optax.adam(learning_rate=lr)
+    opt_state = optimizer.init(params)
 
     for i in tqdm(range(20000)):
         
-        loss, grad = jax.value_and_grad(loss_fn)(params, knots, degree, xs, ys)
+        loss, grads = jax.value_and_grad(loss_fn)(params, knots, degree, xs, ys)
 
-        lr = 1e-3
+        updates, opt_state = optimizer.update(grads, opt_state, params)
 
-        params -= grad * lr
+        params = optax.apply_updates(params, updates)
+
+        # params -= grad * lr
 
         if i % 100 == 0:
             print(f"Epoch = {i}, loss = {loss:.4f}")
-    
 
     y_vals_after_train = spline_func(x_vals)
 
