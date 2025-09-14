@@ -1,79 +1,73 @@
-import optax
-
-import jax
-import jax.numpy as jnp
-import matplotlib.pyplot as plt
-
-from functools import partial
-
+import time
 from tqdm.auto import tqdm
 
-from spline import simple_spline, create_knots
+import jax
+
+import os, struct, gzip
+from pathlib import Path
+import urllib.request
+
+import jax.numpy as jnp
+from kan import init_params, train_step_cls, train_step_regr
+
+import optax
+
+from torch.utils.data import DataLoader, TensorDataset
+from torchvision import datasets, transforms
+
+
+tfm = transforms.Compose([
+    transforms.ToTensor(),
+    transforms.Normalize(mean=(0.1307,), std=(0.3081,))
+])
+
+train_ds = datasets.MNIST(root="~/.cache/torch/mnist", train=True, download=True, transform=tfm)
+
+train_loader = DataLoader(train_ds, batch_size=64, shuffle=True,  drop_last=True,  num_workers=16)
+
+
+def torch_to_jax(batch):
+    x_t, y_t = batch
+    x = jnp.asarray(x_t.numpy())
+    y = jnp.asarray(y_t.numpy().astype(jnp.int32))
+    return x, y
+
+
 
 def get_dataset():
     x = jnp.linspace(0, 1, 100)
+    y = jnp.linspace(0, 1, 100)
+    return jnp.stack([x, y], axis=1), ((2 * jnp.sin(12 * jnp.exp(2 * x)) - 1) + (2 * jnp.cos(12 * jnp.exp(2 * y)) - 1)) / 2
 
-    return x, 2 * jnp.sin(12 * x) - 1
 
+if __name__ == '__main__':
+    key = jax.random.PRNGKey(0)
 
-@partial(jax.jit, static_argnames=['degree'])
-def loss_fn(params, knots, degree, x, y):
-    spline_func = jax.vmap(lambda xi: simple_spline(xi, params, knots, degree))
+    # xs, ys, _, _ = load_mnist()
     
-    predictions = spline_func(x)
-    
-    return jnp.mean((predictions - y) ** 2)
+    params, knots, degrees = init_params(key, [784, 100, 10], 16, 3, xrange=(0, 1), margin=0.5)
 
-if __name__ == "__main__":
+    lr = 3e-4
 
-    key = jax.random.key(0)
-
-    num_basis = 10
-    degree = 3
-    
-    knots = create_knots(num_basis, degree, (0, 1), margin=0.5)
-    
-    params = jax.random.normal(key, shape=(num_basis, ))
-    
-    x_vals = jnp.linspace(0, 1, 100)
-    
-    spline_func = jax.vmap(lambda x: simple_spline(x, params, knots, degree))
-    
-    y_vals_init = spline_func(x_vals)
-
-    xs, ys = get_dataset()
-
-    lr = 1e-3
-
-    schedule = optax.cosine_decay_schedule(
-        init_value=1e-3,
-        decay_steps=30000,
-        alpha=0.1
-    )
-    optimizer = optax.adamw(learning_rate=schedule)
+    optimizer = optax.adamw(learning_rate=lr)
     opt_state = optimizer.init(params)
 
-    for i in tqdm(range(20000)):
+    xs, ys = torch_to_jax(next(iter(train_loader)))  
+    xs = xs.reshape(-1, 784)
+
+    start_time = time.time()
+
+    print("Testing JIT time")
+    train_step_cls(params, knots, degrees, opt_state, xs, ys, optimizer)
+    print(f"Compilation took {time.time() - start_time}")
+
+    for i in tqdm(range(2000)):
+
+        for batch in train_loader:
+            xs, ys = torch_to_jax(batch)     
+            xs = xs.reshape(-1, 784)
         
-        loss, grads = jax.value_and_grad(loss_fn)(params, knots, degree, xs, ys)
+            params, opt_state, loss = train_step_cls(params, knots, degrees, opt_state, xs, ys, optimizer)
 
-        updates, opt_state = optimizer.update(grads, opt_state, params)
-
-        params = optax.apply_updates(params, updates)
-
-        # params -= grad * lr
-
-        if i % 100 == 0:
-            print(f"Epoch = {i}, loss = {loss:.8f}")
-
-    y_vals_after_train = spline_func(x_vals)
-
-    plt.figure(figsize=(12, 4))
-    plt.plot(x_vals, y_vals_init, label='Initial spline')
-    plt.plot(x_vals, y_vals_after_train, label='Final spline')
-    plt.plot(xs, ys, label='Dataset')
-
-    plt.legend()
-
-    plt.savefig("yo.png")
-    
+        if i % 10 == 0:
+            print(f"Epoch {i}, loss = {loss:.5f}")

@@ -2,7 +2,6 @@ import optax
 
 import jax
 import jax.numpy as jnp
-import matplotlib.pyplot as plt
 
 jax.config.update("jax_compilation_cache_dir", "./tmp/jax_cache")
 
@@ -11,10 +10,6 @@ from functools import partial
 from tqdm.auto import tqdm
 
 from spline import create_knots, bspline_basis
-
-def get_dataset():
-    x = jnp.linspace(0, 1, 100)
-    return x, 2 * jnp.sin(12 * x) - 1
 
 def init_layer_params(key, in_dim, out_dim, num_basis, degree, xrange, margin):
     kW, = jax.random.split(key, 1)
@@ -60,43 +55,28 @@ def model_apply(params, knots, degrees, x):
 def model_apply_batch(params, knots, degrees, X):
     return jax.vmap(lambda x: model_apply(params, knots, degrees, x))(X)
 
-def loss_fn(params, knots, degrees, X, Y):
+def loss_fn_regr(params, knots, degrees, X, Y):
     pred = model_apply_batch(params, knots, degrees, X).squeeze(-1)
     return jnp.mean((pred - Y) ** 2)
 
+def loss_fn_cls(params, knots, degrees, X, Y):
+    logits = model_apply_batch(params, knots, degrees, X)
+    
+    logp = jax.nn.log_softmax(logits, axis=-1)
+    nll = -logp[jnp.arange(X.shape[0]), Y]
+    return jnp.mean(nll)
+
 @partial(jax.jit, static_argnames=('optimizer', 'degrees'))
-def train_step(params, knots, degrees, opt_state, X, Y, optimizer):
-    loss, grads = jax.value_and_grad(loss_fn)(params, knots, degrees, X, Y)
+def train_step_regr(params, knots, degrees, opt_state, X, Y, optimizer):
+    loss, grads = jax.value_and_grad(loss_fn_regr)(params, knots, degrees, X, Y)
     updates, opt_state = optimizer.update(grads, opt_state, params)
     params = optax.apply_updates(params, updates)
     return params, opt_state, loss
 
+@partial(jax.jit, static_argnames=('optimizer', 'degrees'))
+def train_step_cls(params, knots, degrees, opt_state, X, Y, optimizer):
+    loss, grads = jax.value_and_grad(loss_fn_cls)(params, knots, degrees, X, Y)
+    updates, opt_state = optimizer.update(grads, opt_state, params)
+    params = optax.apply_updates(params, updates)
+    return params, opt_state, loss
 
-if __name__ == '__main__':
-    key = jax.random.PRNGKey(0)
-    params, knots, degrees = init_params(key, [1, 50, 5000, 5000, 5000, 1], 10, 3, xrange=(0, 1), margin=0.5)
-
-    xs, ys = get_dataset()
-
-    lr = 1e-3
-
-    optimizer = optax.adamw(learning_rate=lr)
-    opt_state = optimizer.init(params)
-
-    X = xs[:, None]
-
-    import time
-
-    start_time = time.time()
-
-    print("Testing JIT time")
-    train_step(params, knots, degrees, opt_state, X, ys, optimizer)
-
-    print(f"Compilation took {time.time() - start_time}")
-
-    for i in tqdm(range(20000)):
-        
-        params, opt_state, loss = train_step(params, knots, degrees, opt_state, X, ys, optimizer)
-
-        if i % 100 == 0:
-            print(f"Epoch {i}, loss = {loss:.5f}")
